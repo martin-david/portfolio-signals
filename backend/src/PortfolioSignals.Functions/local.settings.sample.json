@@ -12,7 +12,6 @@
     "Cosmos:AccountsContainer": "accounts",
     "Cosmos:PortfolioContainer": "portfolio",
     "Cosmos:CreateIfNotExists": "true",
-    "CredentialStore:Mode": "KeyVault",
-    "CredentialStore:KeyVaultUri": "https://<your-vault>.vault.azure.net/"
+    "CredentialStore:Mode": "LocalFile"
   }
 }

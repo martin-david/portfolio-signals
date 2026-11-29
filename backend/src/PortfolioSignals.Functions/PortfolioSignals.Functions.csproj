@@ -7,10 +7,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Include="local.settings.json" />
-  </ItemGroup>
-
-  <ItemGroup>
     <ProjectReference Include="..\PortfolioSignals.Application\PortfolioSignals.Application.csproj" />
     <ProjectReference Include="..\PortfolioSignals.Infrastructure\PortfolioSignals.Infrastructure.csproj" />
   </ItemGroup>
@@ -20,13 +16,28 @@
     <PackageReference Include="Microsoft.Azure.Functions.Worker.Sdk" />
     <PackageReference Include="Microsoft.Azure.Functions.Worker.Extensions.Timer" />
     <PackageReference Include="Microsoft.Azure.Functions.Worker.Extensions.Storage.Queues" />
-    <PackageReference Include="Microsoft.Azure.Functions.Worker.ApplicationInsights" />
-    <PackageReference Include="Microsoft.ApplicationInsights.WorkerService" />
+    <PackageReference Include="Microsoft.Azure.Functions.Worker.OpenTelemetry" />
+    <PackageReference Include="Azure.Monitor.OpenTelemetry.Exporter" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
   </ItemGroup>
 
   <ItemGroup>
     <None Update="host.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="local.settings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" Condition="Exists('local.settings.json')" />
   </ItemGroup>
+
+  <!--
+    local.settings.json is git-ignored, and without it the Functions host has no settings. The first build copies the sample,
+    which works against the Cosmos DB emulator and Azurite, and adds it to this build's output (the SDK adds the file only when it
+    already exists). The file is never published.
+  -->
+  <Target Name="CreateLocalSettingsFromSample" BeforeTargets="AssignTargetPaths"
+          Condition="'$(DesignTimeBuild)' != 'true' And !Exists('$(MSBuildProjectDirectory)\local.settings.json')">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\local.settings.sample.json" DestinationFiles="$(MSBuildProjectDirectory)\local.settings.json" />
+    <ItemGroup>
+      <None Include="local.settings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    </ItemGroup>
+    <Message Importance="high" Text="Created local.settings.json from local.settings.sample.json. It is git-ignored; edit it to change local settings." />
+  </Target>
 
 </Project>

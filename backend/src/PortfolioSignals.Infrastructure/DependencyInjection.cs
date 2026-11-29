@@ -4,6 +4,7 @@ using Azure.Security.KeyVault.Secrets;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Options;
 using Polly;
@@ -72,6 +73,19 @@ public static class DependencyInjection
         if (string.Equals(options.Mode, "InMemory", StringComparison.OrdinalIgnoreCase))
         {
             services.AddSingleton<ICredentialStore, InMemoryCredentialStore>();
+            return;
+        }
+
+        if (string.Equals(options.Mode, "LocalFile", StringComparison.OrdinalIgnoreCase))
+        {
+            // The files are not encrypted, so a deployment configured this way fails on startup instead of writing secrets to disk.
+            services.AddOptions<CredentialStoreOptions>()
+                .Validate<IHostEnvironment>(
+                    (_, environment) => environment.IsDevelopment(),
+                    $"{CredentialStoreOptions.SectionName}:Mode=LocalFile stores credentials unencrypted and is allowed only in the Development environment.")
+                .ValidateOnStart();
+            services.AddSingleton<ICredentialStore>(sp =>
+                new LocalFileCredentialStore(sp.GetRequiredService<IOptions<CredentialStoreOptions>>().Value.LocalDirectory));
             return;
         }
 
