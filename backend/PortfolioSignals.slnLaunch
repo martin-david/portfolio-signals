@@ -1,0 +1,17 @@
+[
+  {
+    "Name": "API + Functions",
+    "Projects": [
+      {
+        "Path": "src\\PortfolioSignals.Api\\PortfolioSignals.Api.csproj",
+        "Action": "Start",
+        "DebugTarget": "http"
+      },
+      {
+        "Path": "src\\PortfolioSignals.Functions\\PortfolioSignals.Functions.csproj",
+        "Action": "Start",
+        "DebugTarget": "PortfolioSignals.Functions"
+      }
+    ]
+  }
+]

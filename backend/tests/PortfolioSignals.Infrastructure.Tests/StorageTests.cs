@@ -1,4 +1,8 @@
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using PortfolioSignals.Application.Abstractions;
 using PortfolioSignals.Domain.Integrations;
 using PortfolioSignals.Domain.Portfolios;
@@ -154,5 +158,57 @@ public class SecretsAndSymbolsTests
 
         await store.DeleteAsync(user, IntegrationProvider.TipRanks, default);
         (await store.GetAsync(user, IntegrationProvider.TipRanks, default)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task The_local_file_credential_store_shares_credentials_between_instances_and_deletes_them()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"portfolio-signals-tests-{Guid.NewGuid():N}");
+        var api = new LocalFileCredentialStore(directory);
+        var functions = new LocalFileCredentialStore(directory);
+        var user = new UserId("u1");
+
+        try
+        {
+            (await functions.GetAsync(user, IntegrationProvider.Etoro, default)).Should().BeNull();
+            await functions.DeleteAsync(user, IntegrationProvider.Etoro, default);
+
+            await api.SaveAsync(user, IntegrationProvider.Etoro, Credentials("old-key"), default);
+            await api.SaveAsync(user, IntegrationProvider.Etoro, Credentials("new-key"), default);
+            (await functions.GetAsync(user, IntegrationProvider.Etoro, default))!.Require("apiKey").Should().Be("new-key");
+            Directory.GetFiles(directory).Should().ContainSingle();
+
+            await api.DeleteAsync(user, IntegrationProvider.Etoro, default);
+            await api.DeleteAsync(user, IntegrationProvider.Etoro, default);
+            (await functions.GetAsync(user, IntegrationProvider.Etoro, default)).Should().BeNull();
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+
+        static ProviderCredentials Credentials(string apiKey) => new(new Dictionary<string, string> { ["apiKey"] = apiKey, ["userKey"] = "user-key" });
+    }
+
+    [Fact]
+    public void Local_file_mode_selects_the_file_store_in_development_and_is_refused_in_any_other_environment()
+    {
+        using var development = HostWithCredentialStoreMode("LocalFile", Environments.Development);
+        using var production = HostWithCredentialStoreMode("LocalFile", Environments.Production);
+
+        development.Services.GetRequiredService<ICredentialStore>().Should().BeOfType<LocalFileCredentialStore>();
+        production.Invoking(host => host.Services.GetRequiredService<ICredentialStore>())
+            .Should().Throw<OptionsValidationException>().WithMessage("*Development*");
+    }
+
+    private static IHost HostWithCredentialStoreMode(string mode, string environment)
+    {
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings { EnvironmentName = environment });
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["CredentialStore:Mode"] = mode });
+        builder.Services.AddInfrastructure(builder.Configuration);
+        return builder.Build();
     }
 }

@@ -94,6 +94,7 @@ timer (every 15 min)
 ## Credentials and security
 
 - Provider credentials are write-only through `PUT /api/v1/integrations/{provider}`. They are stored in Azure Key Vault, one secret per user and provider, named from a hash of the user id (no personal data in the name), and read only by the sync workflow. They are never stored in Cosmos DB, returned by the API, or logged (`ProviderCredentials.ToString` is redacted).
+- On a development machine the API and the Functions app can share them through files instead (`CredentialStore:Mode=LocalFile`): one unencrypted JSON file per user and provider, named like the secret, in a per-user folder. Because the files are unencrypted, the mode is refused outside the Development environment.
 - Authentication is delegated to an OpenID Connect provider (for example Microsoft Entra External ID): the API validates JWT bearer tokens and uses the `oid`/`sub` claim as the user id. Every endpoint except `/health/live` and `/openapi/v1.json` requires an authenticated user; there is no way to address another user's data through the API.
 - `Authentication:Mode=Development` trusts an `X-Dev-User` header for local work and is refused outside the Development environment.
 - HTTP is redirected to HTTPS everywhere except Development. A browser refuses to follow a redirect on a CORS preflight, so redirecting locally made every browser request from the frontend's dev server fail, and the Android emulator could not follow a redirect to `https://localhost` either; `HttpsRedirectionTests` pins both sides.

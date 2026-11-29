@@ -14,10 +14,18 @@ public sealed class CredentialStoreOptions
 {
     public const string SectionName = "CredentialStore";
 
-    /// <summary><c>KeyVault</c> (default, and the only mode suited to production) or <c>InMemory</c> (single-process development and tests).</summary>
+    /// <summary>
+    /// <c>KeyVault</c> (default, and the only mode suited to production), <c>LocalFile</c> (plain files shared by the API and the
+    /// Functions app on one development machine; refused outside the Development environment) or <c>InMemory</c>
+    /// (single-process development and tests).
+    /// </summary>
     public string Mode { get; set; } = "KeyVault";
 
     public string? KeyVaultUri { get; set; }
+
+    /// <summary>Folder of the <c>LocalFile</c> store. The default is per user, so every process on the machine finds the same files.</summary>
+    public string LocalDirectory { get; set; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PortfolioSignals", "credentials");
 }
 
 /// <summary>
@@ -79,6 +87,77 @@ internal static class SecretNames
     {
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(userId.Value)))[..32];
         return $"cred-{provider.ToString().ToLowerInvariant()}-{hash}";
+    }
+}
+
+/// <summary>
+/// Development store that keeps each user's provider credentials as one unencrypted JSON file per user and provider, named
+/// like the Key Vault secret. Separate processes on the machine (the API saves, the Functions app reads) share the files, and
+/// they survive restarts.
+/// </summary>
+internal sealed class LocalFileCredentialStore(string directory) : ICredentialStore
+{
+    public async Task SaveAsync(UserId userId, IntegrationProvider provider, ProviderCredentials credentials, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(directory);
+        var path = PathFor(userId, provider);
+        var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
+
+        try
+        {
+            await using (var stream = new FileStream(temporaryPath, WriteOptions()))
+            {
+                await JsonSerializer.SerializeAsync(stream, credentials.Values, cancellationToken: cancellationToken);
+            }
+
+            // Replacing the file in one step means a reader in another process never sees a half-written one.
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temporaryPath);
+        }
+    }
+
+    public async Task<ProviderCredentials?> GetAsync(UserId userId, IntegrationProvider provider, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var stream = File.OpenRead(PathFor(userId, provider));
+            var values = await JsonSerializer.DeserializeAsync<Dictionary<string, string>>(stream, cancellationToken: cancellationToken);
+            return values is null ? null : new ProviderCredentials(values);
+        }
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    public Task DeleteAsync(UserId userId, IntegrationProvider provider, CancellationToken cancellationToken)
+    {
+        try
+        {
+            File.Delete(PathFor(userId, provider));
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Nothing was ever saved.
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private string PathFor(UserId userId, IntegrationProvider provider) => Path.Combine(directory, $"{SecretNames.For(userId, provider)}.json");
+
+    private static FileStreamOptions WriteOptions()
+    {
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Options = FileOptions.Asynchronous };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        return options;
     }
 }
 
