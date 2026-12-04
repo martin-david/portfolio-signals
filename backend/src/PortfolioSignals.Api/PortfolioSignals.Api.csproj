@@ -16,4 +16,9 @@
     <PackageReference Include="Swashbuckle.AspNetCore.SwaggerUI" />
   </ItemGroup>
 
+  <!-- Links the image that the deploy workflow pushes to GitHub Packages with this repository. -->
+  <ItemGroup>
+    <ContainerLabel Include="org.opencontainers.image.source" Value="https://github.com/martin-david/portfolio-signals" />
+  </ItemGroup>
+
 </Project>

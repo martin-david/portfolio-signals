@@ -22,6 +22,7 @@ tests/
   PortfolioSignals.Api.Tests             the real HTTP pipeline over in-memory ports
   PortfolioSignals.DevSeed.Tests         the seeder: its data, the sync it drives and its local-only guard
   PortfolioSignals.TestSupport           shared fakes and test data
+infra/                                   Bicep templates and setup script for Azure (see "Deployment")
 ```
 
 ## Build and test
@@ -134,4 +135,8 @@ The [frontend](../frontend/README.md) is written against the published OpenAPI d
 | `Providers:TipRanks:Endpoint`, `:IncludeAnalystRatings` | TipRanks MCP endpoint; per-ticker ratings cost extra provider calls |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Application Insights resource that receives OpenTelemetry logs, traces and metrics; without it nothing is exported |
 
-In Azure the Functions app uses the same settings as environment variables (`Cosmos__Endpoint`, `CredentialStore__KeyVaultUri`, `SyncQueue__ServiceUri`) plus `SyncQueueStorage__queueServiceUri` for the queue trigger.
+In Azure both apps get these settings as environment variables (`Cosmos__Endpoint`, `CredentialStore__KeyVaultUri`, `SyncQueue__ServiceUri`, `SyncQueue__QueueName`), plus `AZURE_CLIENT_ID`, which tells `DefaultAzureCredential` which managed identity to use. The Functions app also gets `SyncScheduler__Schedule`, `SyncQueueStorage__queueServiceUri` for the queue trigger and `AzureWebJobsStorage__blobServiceUri` for the host, each connection with `__credential=managedidentity` and `__clientId`.
+
+## Deployment
+
+[infra/](infra/README.md) holds the Bicep templates that create the Azure resources, and `.github/workflows/backend-deploy.yml` deploys them together with both apps: the API as a container on Azure Container Apps and the Functions app on the Flex Consumption plan, all in one resource group on free tiers where possible. Pull requests that change the backend run `backend-ci.yml`, which builds, tests and checks the templates. The [infra README](infra/README.md) covers the one-time setup, costs and access.

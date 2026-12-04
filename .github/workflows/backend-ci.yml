@@ -1,0 +1,85 @@
+name: Backend CI
+
+on:
+  pull_request:
+    paths:
+      - backend/**
+      - .github/workflows/backend-*.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: backend/global.json
+
+      - name: Build
+        run: dotnet build PortfolioSignals.slnx -c Release
+
+      - name: Test
+        run: dotnet test --solution PortfolioSignals.slnx -c Release --no-build
+
+      # Same image as the deploy workflow pushes, written to a file instead.
+      - name: Build the API container image
+        run: >-
+          dotnet publish src/PortfolioSignals.Api -c Release -t:PublishContainer
+          -p:ContainerArchiveOutputPath="$RUNNER_TEMP/api-image.tar.gz"
+
+  infra:
+    name: Check the deployment code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Compiling runs the linter (backend/infra/bicepconfig.json). Warnings fail the check too.
+      - name: Build Bicep
+        working-directory: backend/infra
+        run: |
+          az bicep install
+          az bicep version
+          failed=0
+          bicep_check() {
+            local log
+            log="$(mktemp)"
+            if ! az bicep "$@" --stdout >/dev/null 2>"$log" || grep -qE '\) : (Warning|Error) ' "$log"; then
+              failed=1
+            fi
+            cat "$log"
+          }
+          bicep_check build --file main.bicep
+          bicep_check build --file bootstrap.bicep
+          bicep_check build-params --file main.bicepparam
+          exit "$failed"
+
+      - name: Lint workflows
+        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
+
+      - name: Parse bootstrap.ps1
+        shell: pwsh
+        run: |
+          $path = 'backend/infra/bootstrap.ps1'
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path, [ref]$null, [ref]$errors) | Out-Null
+          foreach ($e in $errors) {
+            Write-Output "::error file=$path,line=$($e.Extent.StartLineNumber),col=$($e.Extent.StartColumnNumber)::$($e.Message)"
+          }
+          exit $errors.Count

@@ -98,7 +98,7 @@ timer (every 15 min)
 - Authentication is delegated to an OpenID Connect provider (for example Microsoft Entra External ID): the API validates JWT bearer tokens and uses the `oid`/`sub` claim as the user id. Every endpoint except `/health/live` and `/openapi/v1.json` requires an authenticated user; there is no way to address another user's data through the API.
 - `Authentication:Mode=Development` trusts an `X-Dev-User` header for local work and is refused outside the Development environment.
 - HTTP is redirected to HTTPS everywhere except Development. A browser refuses to follow a redirect on a CORS preflight, so redirecting locally made every browser request from the frontend's dev server fail, and the Android emulator could not follow a redirect to `https://localhost` either; `HttpsRedirectionTests` pins both sides.
-- Azure resources are accessed with `DefaultAzureCredential` (managed identity in Azure), so the Cosmos DB account, Key Vault and Storage account need no keys in configuration. The identity needs Cosmos DB data contributor on the database, `get`/`set`/`delete`/`recover` on Key Vault secrets and queue data contributor on the sync queue.
+- Azure resources are accessed with `DefaultAzureCredential` (managed identity in Azure), so the Cosmos DB account, Key Vault and Storage account need no keys in configuration. Each app has its own user-assigned identity. Both are Cosmos DB data contributors on the database. The API's identity is Key Vault Secrets Officer (`get`/`set`/`delete`/`recover`) and queue data contributor on the sync queue. The Functions app's identity can only read secrets (Key Vault Secrets User) and has blob and queue data access to the storage account, for its host and the queue trigger. The [infra README](../infra/README.md#access) lists every assignment.
 
 ## Clients
 
@@ -110,4 +110,4 @@ Syncing needs a user's own eToro and TipRanks keys, a queue and the Functions ap
 
 ## Not in scope yet
 
-Subscription billing and plan changes (everyone starts on Free; `ChangePlan` exists on the aggregate), feature flags, health checks for dependencies, rate limiting beyond the manual-sync cooldown, infrastructure-as-code, and any trading capability. Not served by the API yet, and so not shown by the frontend: the bull and bear case, latest catalyst, deep fundamentals, macro calendar and dividend history that the prototype's report had, and TipRanks data for copy-trading portfolios.
+Subscription billing and plan changes (everyone starts on Free; `ChangePlan` exists on the aggregate), feature flags, health checks for dependencies, rate limiting beyond the manual-sync cooldown, and any trading capability. Not served by the API yet, and so not shown by the frontend: the bull and bear case, latest catalyst, deep fundamentals, macro calendar and dividend history that the prototype's report had, and TipRanks data for copy-trading portfolios.

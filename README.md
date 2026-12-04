@@ -63,7 +63,7 @@ The frontend lives in [frontend/](frontend/README.md); its [PRODUCT.md](frontend
 
 ### Hosting and libraries
 
-Azure is the initial hosting target, including Azure Key Vault and managed identity for secrets access. Keep deployment components container-friendly and avoid unnecessary provider coupling so AWS or other container platforms remain possible. Prefer maintained open-source or free libraries whose licenses permit the intended commercial use; review licenses and security updates before adoption.
+Azure is the initial hosting target, including Azure Key Vault and managed identity for secrets access. The backend's Bicep templates and GitHub Actions deployment are described in [backend/infra](backend/infra/README.md). Keep deployment components container-friendly and avoid unnecessary provider coupling so AWS or other container platforms remain possible. Prefer maintained open-source or free libraries whose licenses permit the intended commercial use; review licenses and security updates before adoption.
 
 ## Future direction
 

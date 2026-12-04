@@ -1,0 +1,199 @@
+name: Backend deploy
+
+# Deploys the infrastructure (backend/infra/main.bicep), the API image and the Functions app to Azure.
+# One-time setup: backend/infra/bootstrap.ps1. See backend/infra/README.md.
+
+on:
+  push:
+    branches:
+      - develop
+    paths:
+      - backend/**
+      - .github/workflows/backend-deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-deploy-production
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build
+    # Pushes deploy only once the repository variable DEPLOY_ON_PUSH is 'true' (bootstrap.ps1 -DeployOnPush).
+    if: github.event_name == 'workflow_dispatch' || vars.DEPLOY_ON_PUSH == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: backend/global.json
+
+      - name: Build
+        run: dotnet build PortfolioSignals.slnx -c Release
+
+      - name: Test
+        run: dotnet test --solution PortfolioSignals.slnx -c Release --no-build
+
+      - name: Publish the Functions app
+        run: dotnet publish src/PortfolioSignals.Functions -c Release -o "$RUNNER_TEMP/functions"
+
+      # The package needs the hidden .azurefunctions folder.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: functions
+          path: ${{ runner.temp }}/functions
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the API image
+        id: image
+        run: |
+          repository="${GITHUB_REPOSITORY,,}-api"
+          dotnet publish src/PortfolioSignals.Api -c Release -t:PublishContainer \
+            -p:ContainerRegistry=ghcr.io \
+            -p:ContainerRepository="$repository" \
+            -p:ContainerImageTags="\"$GITHUB_SHA;latest\""
+          echo "image=ghcr.io/$repository:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ steps.infra.outputs.apiUrl }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # Read by backend/infra/main.bicepparam.
+      API_IMAGE: ${{ needs.build.outputs.image }}
+      JWT_AUTHORITY: ${{ vars.JWT_AUTHORITY }}
+      JWT_AUDIENCE: ${{ vars.JWT_AUDIENCE }}
+      CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS }}
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the configuration
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          failed=0
+          require() {
+            if [ -z "$2" ]; then
+              echo "::error::The production environment has no $1. Run backend/infra/bootstrap.ps1 (see backend/infra/README.md)."
+              failed=1
+            fi
+          }
+          require "secret AZURE_CLIENT_ID" "$AZURE_CLIENT_ID"
+          require "secret AZURE_TENANT_ID" "$AZURE_TENANT_ID"
+          require "secret AZURE_SUBSCRIPTION_ID" "$AZURE_SUBSCRIPTION_ID"
+          require "variable AZURE_RESOURCE_GROUP" "$RESOURCE_GROUP"
+          require "variable JWT_AUTHORITY" "$JWT_AUTHORITY"
+          require "variable JWT_AUDIENCE" "$JWT_AUDIENCE"
+          exit "$failed"
+
+      # Container Apps pulls the image without credentials. GitHub Packages creates the package as private.
+      - name: Check that the API image is public
+        run: |
+          repository="${API_IMAGE#ghcr.io/}"
+          tag="${repository##*:}"
+          repository="${repository%:*}"
+          token="$(curl --silent --show-error "https://ghcr.io/token?scope=repository:${repository}:pull" | jq -r '.token // empty' || true)"
+          status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer ${token}" \
+            --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${repository}/manifests/${tag}")"
+          if [ "$status" != 200 ]; then
+            echo "::error::Anonymous pulls of ghcr.io/${repository} fail (HTTP ${status}). Make the package public at ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pkgs/container/${repository#*/} (Package settings > Change visibility), then re-run this job."
+            exit 1
+          fi
+
+      - name: Sign in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Informational: what-if can't evaluate everything before the first deployment.
+      - name: Preview the infrastructure changes
+        continue-on-error: true
+        run: >-
+          az deployment group what-if
+          --resource-group "$RESOURCE_GROUP"
+          --parameters backend/infra/main.bicepparam
+          --exclude-change-types Ignore NoChange
+
+      - name: Deploy the infrastructure
+        id: infra
+        run: |
+          outputs="$(az deployment group create \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "backend-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" \
+            --parameters backend/infra/main.bicepparam \
+            --query properties.outputs \
+            --output json)"
+          {
+            echo "apiUrl=$(jq -r '.apiUrl.value' <<<"$outputs")"
+            echo "functionAppName=$(jq -r '.functionAppName.value' <<<"$outputs")"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: functions
+          path: ${{ runner.temp }}/functions
+
+      - name: Deploy the Functions app
+        uses: Azure/functions-action@v1
+        with:
+          app-name: ${{ steps.infra.outputs.functionAppName }}
+          package: ${{ runner.temp }}/functions
+          sku: flexconsumption
+
+      - name: Check that the functions are loaded
+        env:
+          FUNCTION_APP: ${{ steps.infra.outputs.functionAppName }}
+        run: |
+          for attempt in $(seq 1 18); do
+            functions="$(az functionapp function list --resource-group "$RESOURCE_GROUP" --name "$FUNCTION_APP" --query '[].name' --output tsv || true)"
+            if grep -q 'EnqueueDueSyncsFunction' <<<"$functions" && grep -q 'ExecuteSyncFunction' <<<"$functions"; then
+              echo "$functions"
+              exit 0
+            fi
+            echo "Attempt ${attempt}: the functions are not listed yet."
+            sleep 10
+          done
+          echo "::error::$FUNCTION_APP does not list EnqueueDueSyncsFunction and ExecuteSyncFunction. Check its logs in Application Insights."
+          exit 1
+
+      - name: Smoke test the API
+        env:
+          API_URL: ${{ steps.infra.outputs.apiUrl }}
+        run: curl --fail --silent --show-error --max-time 60 --retry 12 --retry-delay 10 --retry-all-errors "$API_URL/health/live"
