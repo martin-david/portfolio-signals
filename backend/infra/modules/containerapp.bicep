@@ -33,7 +33,10 @@ param jwtAuthority string
 @description('Audience the API expects in bearer tokens.')
 param jwtAudience string
 
-@description('Browser origins allowed to call the API.')
+@description('Address of the web frontend, which is always allowed to call the API.')
+param webOrigin string
+
+@description('Other browser origins allowed to call the API.')
 param corsOrigins string[]
 
 @description('Cosmos DB account endpoint.')
@@ -54,9 +57,10 @@ var queueDataContributorRoleId = '974c5e8b-45b9-4653-ba55-5f855dd0fb88'
 // The default HTTP port of .NET 8 and later container images.
 var port = 8080
 
+// Index 0 is the web frontend's address.
 var corsEnvironment = [
   for (origin, index) in corsOrigins: {
-    name: 'Cors__AllowedOrigins__${index}'
+    name: 'Cors__AllowedOrigins__${index + 1}'
     value: origin
   }
 ]
@@ -186,6 +190,10 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
               {
                 name: 'SyncQueue__QueueName'
                 value: syncQueueName
+              }
+              {
+                name: 'Cors__AllowedOrigins__0'
+                value: webOrigin
               }
               {
                 name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'

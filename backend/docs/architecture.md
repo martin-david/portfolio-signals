@@ -102,7 +102,7 @@ timer (every 15 min)
 
 ## Clients
 
-The [frontend](../../frontend/README.md) (Expo, for web and Android) is the first client. It is written against the OpenAPI document rather than against the code: `frontend/openapi/v1.json` is a snapshot of `/openapi/v1.json`, and its TypeScript types are generated from that snapshot, so a change to the wire format surfaces there as a compile error and as a failing `npm run api:check`. This is why the document has to describe the wire format exactly (enums as names, numbers as numbers, nullable properties always present), which the contract tests in `PortfolioSignals.Api.Tests` hold to. Browsers may only call the API from the origins in `Cors:AllowedOrigins`; native apps are not subject to CORS.
+The [frontend](../../frontend/README.md) (Expo, for web and Android) is the first client. It is written against the OpenAPI document rather than against the code: `frontend/openapi/v1.json` is a snapshot of `/openapi/v1.json`, and its TypeScript types are generated from that snapshot, so a change to the wire format surfaces there as a compile error and as a failing `npm run api:check`. This is why the document has to describe the wire format exactly (enums as names, numbers as numbers, nullable properties always present), which the contract tests in `PortfolioSignals.Api.Tests` hold to. Browsers may only call the API from the origins in `Cors:AllowedOrigins`; native apps are not subject to CORS. In Azure the list always includes the Static Web App that serves the web build ([infra README](../infra/README.md#parameters)).
 
 ## Local development
 
