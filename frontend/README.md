@@ -103,7 +103,7 @@ Only `EXPO_PUBLIC_*` variables reach the app, and anyone with the bundle can rea
 ### Signing in
 
 - **dev**: a name sent as `X-Dev-User`, for development against a Development backend.
-- **oidc**: authorization code with PKCE through the system browser (a popup on the web). The identity provider must allow the redirect URI `portfoliosignals://auth/callback` for the app, and `<web origin>/auth/callback` for the web build. Refresh uses `offline_access`. Tokens are kept in Android's Keystore through `expo-secure-store`, and in `sessionStorage` on the web, so a session survives a reload but not closing the tab. A `401` from the API causes one refresh attempt, then sign-out.
+- **oidc**: authorization code with PKCE through the system browser (a popup on the web). The identity provider must allow the redirect URI `portfoliosignals://auth/callback` for the app, and `<web origin>/auth/callback` for the web build, such as `https://portfolio-signals.com/auth/callback`. Refresh uses `offline_access`. Tokens are kept in Android's Keystore through `expo-secure-store`, and in `sessionStorage` on the web, so a session survives a reload but not closing the tab. A `401` from the API causes one refresh attempt, then sign-out.
 - **mock**: the offline demo.
 
 The OpenID Connect flow is written to the specification and unit-tested with the browser round trip replaced. No identity provider exists yet, so it has not been run against a real one.
@@ -128,7 +128,7 @@ The document is served without authentication. When the Cosmos DB emulator is no
 | `npm run android`, `android:mock`                     | Start on an Android emulator or device                                                             |
 | `npm run lint`, `typecheck`, `format`, `format:check` | ESLint, `tsc --noEmit`, Prettier                                                                   |
 | `npm test`, `test:ci`                                 | Jest, and Jest with coverage                                                                       |
-| `npm run check`                                       | Lint, type check, tests and the API client check: what CI should run                               |
+| `npm run check`                                       | Lint, type check, tests and the API client check: what CI runs (`frontend-ci.yml`)                 |
 | `npm run build:web`, `build:android`                  | `expo export` for each platform (a static single-page web app in `dist/`)                          |
 
 ## Layout
@@ -165,7 +165,9 @@ Not done: testing with screen readers (NVDA, VoiceOver, TalkBack) and on a physi
 
 ## Hosting the web build
 
-`npm run build:web` writes a static single-page app to `dist/`. Serve it over HTTPS (OpenID Connect needs it) with every path falling back to `index.html`, and put the API's origin in `EXPO_PUBLIC_API_BASE_URL` at build time. If a Content-Security-Policy is used: `connect-src` must allow the API origin and the identity provider, and `style-src` must allow inline styles, because React Native Web and the focus ring inject them at run time. This is guidance, not something that has been deployed.
+`npm run build:web` writes a static single-page app to `dist/`. In Azure it runs on a Static Web App on the Free plan, at `https://portfolio-signals.com`: [frontend-deploy.yml](../.github/workflows/frontend-deploy.yml) builds it for the deployed API, `https://api.portfolio-signals.com`, with the settings in [backend/infra/README.md](../backend/infra/README.md#deploying) and uploads `dist/`. That README covers the one-time setup, the custom domain and the redirect URIs to register. A production Android build should use `EXPO_PUBLIC_API_BASE_URL=https://api.portfolio-signals.com` too, because the API's Azure address changes if its environment is re-created. [public/staticwebapp.config.json](public/staticwebapp.config.json), which Expo copies into `dist/`, sends every path that isn't a file to `index.html`, except under `/_expo/` and `/assets/`, where a missing file stays a 404. It also forbids framing the app and sets `X-Content-Type-Options: nosniff`.
+
+To host it elsewhere, serve it over HTTPS (OpenID Connect needs it) with every path falling back to `index.html`, and put the API's origin in `EXPO_PUBLIC_API_BASE_URL` at build time. If a Content-Security-Policy is used: `connect-src` must allow the API origin and the identity provider, and `style-src` must allow inline styles, because React Native Web and the focus ring inject them at run time.
 
 ## Known gaps
 

@@ -63,7 +63,7 @@ The frontend lives in [frontend/](frontend/README.md); its [PRODUCT.md](frontend
 
 ### Hosting and libraries
 
-Azure is the initial hosting target, including Azure Key Vault and managed identity for secrets access. Keep deployment components container-friendly and avoid unnecessary provider coupling so AWS or other container platforms remain possible. Prefer maintained open-source or free libraries whose licenses permit the intended commercial use; review licenses and security updates before adoption.
+Azure is the initial hosting target, including Azure Key Vault and managed identity for secrets access. The web app runs at `https://portfolio-signals.com` and the API at `https://api.portfolio-signals.com`. The Bicep templates and GitHub Actions workflows that deploy the backend, and the web build of the frontend on Azure Static Web Apps, are described in [backend/infra](backend/infra/README.md). Keep deployment components container-friendly and avoid unnecessary provider coupling so AWS or other container platforms remain possible. Prefer maintained open-source or free libraries whose licenses permit the intended commercial use; review licenses and security updates before adoption.
 
 ## Future direction
 

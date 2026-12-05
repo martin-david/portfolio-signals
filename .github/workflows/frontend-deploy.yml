@@ -1,0 +1,230 @@
+name: Frontend deploy
+
+# Builds the web app and uploads it to the Static Web App that backend/infra/main.bicep creates. The Backend deploy
+# workflow must have run once, because it creates the Static Web App and the API the build points to.
+# One-time setup: backend/infra/bootstrap.ps1. See backend/infra/README.md.
+
+on:
+  push:
+    branches:
+      - develop
+    paths:
+      - frontend/**
+      - .github/workflows/frontend-deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-deploy-production
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Names from backend/infra/main.bicep.
+  STATIC_WEB_APP: stapp-psig-web
+  API_APP: ca-psig-api
+
+jobs:
+  check:
+    name: Check
+    # Pushes deploy only once the repository variable DEPLOY_ON_PUSH is 'true' (bootstrap.ps1 -DeployOnPush).
+    if: github.event_name == 'workflow_dispatch' || vars.DEPLOY_ON_PUSH == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Lint, type-check and test
+        run: npm run check
+
+  deploy:
+    name: Deploy
+    needs: check
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ steps.apps.outputs.webUrl }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the configuration
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          OIDC_AUTHORITY: ${{ vars.JWT_AUTHORITY }}
+          OIDC_CLIENT_ID: ${{ vars.OIDC_CLIENT_ID }}
+          OIDC_SCOPES: ${{ vars.OIDC_SCOPES }}
+        run: |
+          failed=0
+          require() {
+            if [ -z "$2" ]; then
+              echo "::error::The production environment has no $1. ${3:-Run backend/infra/bootstrap.ps1 (see backend/infra/README.md).}"
+              failed=1
+            fi
+          }
+          require "secret AZURE_CLIENT_ID" "$AZURE_CLIENT_ID"
+          require "secret AZURE_TENANT_ID" "$AZURE_TENANT_ID"
+          require "secret AZURE_SUBSCRIPTION_ID" "$AZURE_SUBSCRIPTION_ID"
+          require "variable AZURE_RESOURCE_GROUP" "$RESOURCE_GROUP"
+          require "variable JWT_AUTHORITY" "$OIDC_AUTHORITY"
+          require "variable OIDC_CLIENT_ID" "$OIDC_CLIENT_ID" \
+            "Set it to the web app's client ID at the identity provider (bootstrap.ps1 -OidcClientId, see backend/infra/README.md)."
+          require "variable OIDC_SCOPES" "$OIDC_SCOPES" \
+            "Set it to the scopes the web app requests, the API's included (bootstrap.ps1 -OidcScopes, see backend/infra/README.md)."
+          exit "$failed"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          # No dependency cache in a job that can sign in to Azure.
+          package-manager-cache: false
+
+      # The check job ran the package scripts and tests. This job can sign in to Azure, so install scripts stay off.
+      - name: Install
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+
+      - name: Sign in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Find the apps
+        id: apps
+        env:
+          CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN }}
+        run: |
+          web_host="$(az staticwebapp show --resource-group "$RESOURCE_GROUP" --name "$STATIC_WEB_APP" \
+            --query defaultHostname --output tsv || true)"
+          api_host="$(az resource show --resource-group "$RESOURCE_GROUP" --name "$API_APP" \
+            --resource-type Microsoft.App/containerApps \
+            --query properties.configuration.ingress.fqdn --output tsv || true)"
+          if [ -z "$web_host" ] || [ -z "$api_host" ]; then
+            echo "::error::$RESOURCE_GROUP has no $STATIC_WEB_APP or no $API_APP. The Backend deploy workflow creates both: run it, then re-run this job."
+            exit 1
+          fi
+          web_url="https://$web_host"
+          api_url="https://$api_host"
+          redirect_uris=("https://$web_host/auth/callback")
+          # The Backend deploy workflow adds the custom domain; its run's summary shows the DNS records and their state.
+          if [ -n "$CUSTOM_DOMAIN" ]; then
+            status="$(az staticwebapp hostname list --resource-group "$RESOURCE_GROUP" --name "$STATIC_WEB_APP" --output json |
+              jq -r --arg domain "$CUSTOM_DOMAIN" 'first(.[] | select(.name == $domain or .domainName == $domain) | .status) // empty' ||
+              true)"
+            if [ "$status" = Ready ]; then
+              web_url="https://$CUSTOM_DOMAIN"
+            else
+              echo "::notice::$CUSTOM_DOMAIN isn't ready on $STATIC_WEB_APP (${status:-not added}), so the summary shows $web_url."
+            fi
+            redirect_uris=("https://$CUSTOM_DOMAIN/auth/callback" "https://www.$CUSTOM_DOMAIN/auth/callback" "${redirect_uris[@]}")
+            if curl --fail --silent --show-error --output /dev/null --max-time 30 --retry 3 --retry-delay 5 --retry-all-errors \
+              "https://api.$CUSTOM_DOMAIN/health/live"; then
+              api_url="https://api.$CUSTOM_DOMAIN"
+            else
+              echo "::notice::https://api.$CUSTOM_DOMAIN doesn't answer, so the web app calls the API on $api_url."
+            fi
+          fi
+          {
+            echo "webUrl=$web_url"
+            echo "defaultUrl=https://$web_host"
+            echo "apiUrl=$api_url"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo '### Web app'
+            echo ''
+            echo "- Address: $web_url"
+            echo "- API: $api_url"
+            echo '- Redirect URIs to register with the identity provider, one for each address the web app is opened on:'
+            for uri in "${redirect_uris[@]}"; do
+              echo "  - \`$uri\`"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # EXPO_PUBLIC_* values are compiled into the bundles. frontend/README.md describes them.
+      - name: Build the web app
+        working-directory: frontend
+        env:
+          EXPO_PUBLIC_API_MODE: live
+          EXPO_PUBLIC_API_BASE_URL: ${{ steps.apps.outputs.apiUrl }}
+          EXPO_PUBLIC_AUTH_MODE: oidc
+          EXPO_PUBLIC_OIDC_AUTHORITY: ${{ vars.JWT_AUTHORITY }}
+          EXPO_PUBLIC_OIDC_CLIENT_ID: ${{ vars.OIDC_CLIENT_ID }}
+          EXPO_PUBLIC_OIDC_SCOPES: ${{ vars.OIDC_SCOPES }}
+        run: npm run build:web
+
+      - name: Get the deployment token
+        id: token
+        run: |
+          token="$(az staticwebapp secrets list --resource-group "$RESOURCE_GROUP" --name "$STATIC_WEB_APP" \
+            --query properties.apiKey --output tsv)"
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+
+      # Uploads the build as it is. frontend/public/staticwebapp.config.json, copied into dist, sets the routing.
+      - name: Upload the web app
+        uses: Azure/static-web-apps-deploy@v1
+        with:
+          action: upload
+          azure_static_web_apps_api_token: ${{ steps.token.outputs.token }}
+          app_location: frontend/dist
+          output_location: ''
+          skip_app_build: true
+
+      # Checks the Azure hostname, which redirects to the custom domain if that is set as the default domain.
+      - name: Smoke test the web app
+        env:
+          DEFAULT_URL: ${{ steps.apps.outputs.defaultUrl }}
+          WEB_URL: ${{ steps.apps.outputs.webUrl }}
+        run: |
+          # index.html loads the entry bundle, whose name changes whenever any bundle of the build changes.
+          entry="$(grep -o '/_expo/static/js/web/entry-[^"]*\.js' frontend/dist/index.html || true)"
+          if [ -z "$entry" ]; then
+            echo "::error::frontend/dist/index.html loads no /_expo/static/js/web/entry-*.js bundle."
+            exit 1
+          fi
+          # Deep links, with or without a dot, must get index.html too.
+          for path in / /auth/callback /holdings/SHL.DE; do
+            for attempt in $(seq 1 12); do
+              page="$(curl --fail --silent --show-error --location --max-time 30 "$DEFAULT_URL$path" || true)"
+              if grep -q -F "$entry" <<<"$page"; then
+                echo "$path serves this build."
+                continue 2
+              fi
+              echo "Attempt ${attempt}: $path does not serve this build yet."
+              sleep 10
+            done
+            echo "::error::$DEFAULT_URL$path does not serve this build."
+            exit 1
+          done
+          if [ "$WEB_URL" != "$DEFAULT_URL" ]; then
+            page="$(curl --fail --silent --show-error --location --max-time 30 --retry 3 --retry-delay 10 --retry-all-errors "$WEB_URL/" || true)"
+            if grep -q -F "$entry" <<<"$page"; then
+              echo "$WEB_URL serves this build."
+            else
+              echo "::warning::$WEB_URL does not serve this build, but $DEFAULT_URL does. Check the custom domain's DNS records."
+            fi
+          fi

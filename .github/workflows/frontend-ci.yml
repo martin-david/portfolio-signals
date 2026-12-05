@@ -1,0 +1,59 @@
+name: Frontend CI
+
+on:
+  pull_request:
+    paths:
+      - frontend/**
+      - .github/workflows/frontend-*.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Lint, type-check and test
+        run: npm run check
+
+      # The app checks its EXPO_PUBLIC_* settings when it starts, so the build needs none.
+      - name: Build the web app
+        run: |
+          npm run build:web
+          if [ ! -f dist/staticwebapp.config.json ]; then
+            echo "::error::dist has no staticwebapp.config.json. Static Web Apps reads it from the uploaded folder; keep it in frontend/public."
+            exit 1
+          fi
+
+  workflows:
+    name: Lint workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Lint workflows
+        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color

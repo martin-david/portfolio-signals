@@ -1,0 +1,23 @@
+{
+  "analyzers": {
+    "core": {
+      "enabled": true,
+      "rules": {
+        "explicit-values-for-loc-params": { "level": "error" },
+        "no-hardcoded-env-urls": { "level": "error" },
+        "no-hardcoded-location": { "level": "error" },
+        "no-loc-expr-outside-params": { "level": "error" },
+        "no-unnecessary-dependson": { "level": "error" },
+        "no-unused-existing-resources": { "level": "error" },
+        "no-unused-params": { "level": "error" },
+        "no-unused-vars": { "level": "error" },
+        "outputs-should-not-contain-secrets": { "level": "error" },
+        "secure-secrets-in-params": { "level": "error" },
+        "use-parent-property": { "level": "error" },
+        "use-resource-symbol-reference": { "level": "error" },
+        "use-stable-resource-identifiers": { "level": "error" },
+        "what-if-short-circuiting": { "level": "error" }
+      }
+    }
+  }
+}
