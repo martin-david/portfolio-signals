@@ -4,6 +4,8 @@ Bicep templates and GitHub Actions workflows that deploy Portfolio Signals to Az
 
 Nothing here stores keys or connection strings. The apps reach Cosmos DB, Key Vault and Storage with their own managed identities, and GitHub Actions signs in to Azure with OpenID Connect, so GitHub holds no Azure password. The frontend workflow reads the Static Web App's deployment token from Azure when it uploads.
 
+The web app is served on `https://portfolio-signals.com` and the API on `https://api.portfolio-signals.com`, once their DNS records exist; see [Custom domain](#custom-domain).
+
 ## What gets deployed
 
 | Resource | Name | Settings | Estimated cost a month |
@@ -12,6 +14,7 @@ Nothing here stores keys or connection strings. The apps reach Cosmos DB, Key Va
 | Container Apps environment and app | `cae-psig-<suffix>`, `ca-psig-api` | Consumption profile only; 0.25 vCPU, 0.5 GiB; 0 to 1 replicas | $0 within the monthly free grant (180,000 vCPU-s, 360,000 GiB-s, 2 million requests) |
 | Function app and plan | `func-psig-<suffix>`, `plan-psig-func` | Flex Consumption, 2048 MB, at most one instance per function, no always-ready instances | $0 within the monthly free grant (100,000 GB-s, 250,000 executions) |
 | Static Web App | `stapp-psig-web` | Free plan; serves the web build from Azure's global edge network over HTTPS, with deep links falling back to `index.html` ([staticwebapp.config.json](../../frontend/public/staticwebapp.config.json)); no pull request previews | $0 (100 GB of bandwidth a month, 250 MB of content, 2 custom domains) |
+| Custom domains | `portfolio-signals.com`, `www.portfolio-signals.com`, `api.portfolio-signals.com` | The first two on the Static Web App, the third on the API, each with a free certificate that Azure renews | $0; the domain itself is paid for at its registrar |
 | Storage account | `stpsig<suffix>` | Standard LRS; the `sync-requests` queue, the Functions host's leases and its deployment package; no shared keys | cents |
 | Key Vault | `kv-psig-<suffix>` | Standard, Azure RBAC, 7-day soft delete | cents |
 | Log Analytics and Application Insights | `log-psig-<suffix>`, `appi-psig-<suffix>` | Pay as you go, 30-day retention | $0 under 5 GB a month |
@@ -34,7 +37,7 @@ The API scales to zero when idle. The first request after that waits a few secon
 | [bootstrap.bicep](bootstrap.bicep), [bootstrap.ps1](bootstrap.ps1) | One-time setup: the resource group, the identity GitHub Actions deploys as, and the GitHub environment. |
 | [bicepconfig.json](bicepconfig.json) | Linter rules. CI fails on any warning. |
 | [../../.github/workflows/backend-ci.yml](../../.github/workflows/backend-ci.yml) | On pull requests that change the backend: build, test, build the API image, compile the Bicep files, lint the workflows. |
-| [../../.github/workflows/backend-deploy.yml](../../.github/workflows/backend-deploy.yml) | Builds and tests, pushes the API image, deploys `main.bicep`, deploys the Functions app and checks that both run. |
+| [../../.github/workflows/backend-deploy.yml](../../.github/workflows/backend-deploy.yml) | Builds and tests, pushes the API image, deploys `main.bicep`, deploys the Functions app, checks that both run, and adds the custom domain to the Static Web App. |
 | [../../.github/workflows/frontend-ci.yml](../../.github/workflows/frontend-ci.yml) | On pull requests that change the frontend: lint, type-check, test and build the web app, lint the workflows. |
 | [../../.github/workflows/frontend-deploy.yml](../../.github/workflows/frontend-deploy.yml) | Checks the frontend, builds the web app for the deployed API, uploads it to the Static Web App and checks that it is served. |
 | [../../frontend/public/staticwebapp.config.json](../../frontend/public/staticwebapp.config.json) | The Static Web App's routing and headers. Expo copies it into the build. |
@@ -47,7 +50,8 @@ You need:
 - Admin rights on the GitHub repository.
 - The [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), the [GitHub CLI](https://cli.github.com/) and [PowerShell 7.4](https://learn.microsoft.com/powershell/scripting/install/installing-powershell) or later.
 - **An OpenID Connect issuer for sign-in**, such as a Microsoft Entra External ID tenant (free for the first 50,000 monthly active users). The API does not start without `Authentication:Jwt:Authority` and `:Audience`, so this has to exist first.
-- **A registration of the web app at that issuer**: a public client (no secret) that signs in with the authorization code flow and PKCE, such as a single-page application in Microsoft Entra. Note its client ID and the scopes it should request, including the one that gets an access token for the API; without it, the API rejects the web app's tokens. The redirect URI comes after the first frontend deployment, see [Deploying](#deploying).
+- **A registration of the web app at that issuer**: a public client (no secret) that signs in with the authorization code flow and PKCE, such as a single-page application in Microsoft Entra. Note its client ID and the scopes it should request, including the one that gets an access token for the API; without it, the API rejects the web app's tokens. The redirect URIs come after the first frontend deployment, see [Deploying](#deploying).
+- **Access to the DNS records of `portfolio-signals.com`**, to add five records after the first backend run. Its DNS host should support an ALIAS or ANAME record, or CNAME flattening, at the root of the domain; see [Custom domain](#custom-domain) if it doesn't.
 - **A decision about Cosmos DB.** `main.bicepparam` asks for the subscription's one free-tier account. If the subscription already has one, set `cosmosFreeTier = false` for a serverless account (billed per request, still cents at this scale). If West Europe refuses new accounts ("high demand"), set `cosmosLocation`, for example to `germanywestcentral`. Neither can be changed once the account exists.
 
 ## One-time setup
@@ -75,10 +79,11 @@ It:
 | `AZURE_RESOURCE_GROUP` | Variable | `rg-portfolio-signals` |
 | `JWT_AUTHORITY`, `JWT_AUDIENCE` | Variables | `-JwtAuthority`, `-JwtAudience`. The web app signs in at `JWT_AUTHORITY` too. |
 | `OIDC_CLIENT_ID`, `OIDC_SCOPES` | Variables | `-OidcClientId`, `-OidcScopes`: the web app's client ID and the scopes it requests, separated by spaces. Only the frontend deploy workflow uses them. |
-| `CORS_ALLOWED_ORIGINS` | Variable | `-CorsAllowedOrigins`: comma-separated browser origins allowed to call the API besides the Static Web App, which is always allowed; for example a custom domain of the web app. |
+| `CORS_ALLOWED_ORIGINS` | Variable | `-CorsAllowedOrigins`: comma-separated browser origins allowed to call the API besides the web app's own addresses (the Static Web App's, `https://<domain>` and `https://www.<domain>`), which are always allowed. |
+| `CUSTOM_DOMAIN` | Variable | `-CustomDomain`, by default `portfolio-signals.com`: the web app is served on it and on `www.<domain>`, the API on `api.<domain>`. The default applies only while the variable doesn't exist, so a re-run without `-CustomDomain` keeps it as it is; `-CustomDomain ''` deletes it. |
 | `DEPLOY_ON_PUSH` | Repository variable | `true` with `-DeployOnPush`; see [Deploying](#deploying). |
 
-Run the script again at any time; it updates what exists and leaves the environment's protection rules alone, so required reviewers you add in the environment's settings stay. Use `-ResourceGroup`, `-Location` and `-Repository` to change the defaults. To change a setting later, edit the variable in the repository's **Settings > Environments > production** and run the deploy workflow that uses it.
+Run the script again at any time; it updates what exists and leaves the environment's protection rules alone, so required reviewers you add in the environment's settings stay. Use `-CustomDomain`, `-ResourceGroup`, `-Location` and `-Repository` to change the defaults. To change a setting later, edit the variable in the repository's **Settings > Environments > production** and run the deploy workflow that uses it.
 
 The federated credential has to match the subject of GitHub's token exactly. This repository uses immutable OIDC subjects (`repo:martin-david@<owner-id>/portfolio-signals@<repo-id>:environment:production`), which survive renaming the repository or its owner. The script reads the format from GitHub's API, so re-run it if that setting changes.
 
@@ -94,24 +99,26 @@ gh workflow run frontend-deploy.yml --ref develop
 
 **The first backend run stops halfway, by design.** GitHub Packages creates the API image as a private package, and Container Apps pulls it without credentials. The deploy job checks this before touching Azure and fails with a link to the package. Make the package public (**Package settings > Change visibility**), then use **Re-run failed jobs**. The repository is public and the image holds no secrets.
 
-**After the first frontend run, register the redirect URI.** The run's summary shows `https://<web-address>/auth/callback`; add it to the web app's registration at the issuer (in Microsoft Entra, under the single-page application platform). Sign-in fails with a redirect URI error until then.
+**Then add the DNS records and deploy the backend again.** The run's summary lists the records of `portfolio-signals.com`, and the next run puts the API on `https://api.portfolio-signals.com`; see [Custom domain](#custom-domain). The frontend build calls the API there once it answers, and on the API's Azure address until then, so deploy the frontend after this or once more afterwards.
+
+**After the first frontend run, register the redirect URIs.** The run's summary lists one for each address the web app can be opened on: `https://portfolio-signals.com/auth/callback`, `https://www.portfolio-signals.com/auth/callback` and `https://<web-address>/auth/callback` on the Static Web App's Azure address. Add them to the web app's registration at the issuer (in Microsoft Entra, under the single-page application platform). Sign-in fails with a redirect URI error until then.
 
 Each backend run:
 
 1. **Build** builds and tests the solution, publishes the Functions app as an artifact, and pushes the API image tagged with the commit SHA and `latest`.
-2. **Deploy** checks the settings and the image, signs in to Azure, prints a `what-if` preview, deploys `main.bicep`, deploys the Functions package, waits until both functions are listed, and calls `/health/live` on the API.
+2. **Deploy** checks the settings and the image, signs in to Azure, checks whether `api.<domain>` has its DNS records, prints a `what-if` preview, deploys `main.bicep`, deploys the Functions package, waits until both functions are listed, calls `/health/live` on the API, and adds the custom domain to the Static Web App. The summary lists the DNS records and the state of each domain.
 
 Each frontend run:
 
 1. **Check** installs the packages and runs `npm run check`: lint, type-check, tests and the API types check.
-2. **Deploy** checks the settings, signs in to Azure, looks up the Static Web App's and the API's addresses, builds the web app (`npm run build:web`), uploads `frontend/dist` with the Static Web App's deployment token, and checks that `/`, `/auth/callback` and a deep link serve the new build. Package install scripts don't run in this job, because it can sign in to Azure.
+2. **Deploy** checks the settings, signs in to Azure, looks up the web app's and the API's addresses (on the custom domain once they work there), builds the web app (`npm run build:web`), uploads `frontend/dist` with the Static Web App's deployment token, and checks that `/`, `/auth/callback` and a deep link serve the new build on the Azure address, then that the custom domain does. Package install scripts don't run in this job, because it can sign in to Azure.
 
 The build gets these settings, which the app checks when it starts (see [the frontend's configuration](../../frontend/README.md#configuration)):
 
 | Setting | Value |
 | --- | --- |
 | `EXPO_PUBLIC_API_MODE` | `live` |
-| `EXPO_PUBLIC_API_BASE_URL` | The API's address |
+| `EXPO_PUBLIC_API_BASE_URL` | `https://api.<domain>` once it answers, the API's Azure address until then |
 | `EXPO_PUBLIC_AUTH_MODE` | `oidc` |
 | `EXPO_PUBLIC_OIDC_AUTHORITY` | `JWT_AUTHORITY` |
 | `EXPO_PUBLIC_OIDC_CLIENT_ID` | `OIDC_CLIENT_ID` |
@@ -121,9 +128,44 @@ Pushes to `develop` that change `backend/` or `frontend/` run the matching workf
 
 On the very first deployment, new role assignments can take a few minutes to reach Storage, Key Vault and Cosmos DB, so the Functions package upload or the first requests can fail with 403. Re-run the job.
 
+## Custom domain
+
+The `CUSTOM_DOMAIN` variable, `portfolio-signals.com`, puts the web app on `https://portfolio-signals.com` and `https://www.portfolio-signals.com`, and the API on `https://api.portfolio-signals.com`. Azure issues and renews their certificates for free. The Azure addresses keep working, and the API's CORS origins include both web addresses from the first run.
+
+Azure serves a domain only once its DNS records are in place, so the domain takes two backend runs:
+
+1. The first run creates the resources and adds `portfolio-signals.com` to the Static Web App, which generates a validation token. The run's summary lists the records below with their values.
+2. Add them at the domain's DNS host.
+3. Run the backend deploy workflow again. Once the `api` records resolve, it binds `api.portfolio-signals.com` to the API with a managed certificate; the first time, the deployment waits for the certificate, which can take up to about 20 minutes. Once the `www` record resolves, it adds `www.portfolio-signals.com` to the Static Web App. Static Web Apps validates the root domain on its own, which can take up to 72 hours after a DNS change. Every run's summary shows where each domain stands.
+4. Run the frontend deploy workflow, so the build calls the API on `https://api.portfolio-signals.com`, and register the redirect URIs that its summary lists.
+
+| Type | Name | Value | Purpose |
+| --- | --- | --- | --- |
+| TXT | `@` | The validation token | Proves to Static Web Apps that you own the domain |
+| ALIAS, ANAME or flattened CNAME | `@` | The Static Web App's hostname, `<words>-<hash>.<n>.azurestaticapps.net` | The web app on the root domain |
+| CNAME | `www` | The Static Web App's hostname | The web app on `www` |
+| CNAME | `api` | The API's hostname, `ca-psig-api.<words>.westeurope.azurecontainerapps.io` | The API |
+| TXT | `asuid.api` | The API's domain verification ID | Proves to Container Apps that you own the domain |
+
+To make `https://portfolio-signals.com` the only address, set it as the Static Web App's default domain in the Azure portal: the Static Web App > **Custom domains** > the domain's **...** menu > **Set default**. `www` and the Azure address then redirect to it, and only `https://portfolio-signals.com/auth/callback` has to be registered at the issuer. Neither templates nor the CLI can set this.
+
+- **No ALIAS, ANAME or CNAME flattening at the DNS host**: move the domain's DNS to a host that has one, such as Azure DNS, or use an `A` record on `@` with the Static Web App's `stableInboundIP` (the Static Web App > **Overview** > **JSON View**). With an `A` record every visitor reaches one region instead of the nearest edge.
+- **Cloudflare or another proxy**: set the records to DNS only. Azure checks that the names point at it, which a proxy hides.
+- **CAA records**: if the domain has any, add `0 issue "digicert.com"`. DigiCert issues Azure's managed certificates; without it, issuing and renewing them fails.
+- **Two custom domains per Static Web App** on the Free plan, which the root domain and `www` use up.
+- **Another domain**: first remove the old one from the Static Web App with the commands below, because the Free plan allows only two. Then change `CUSTOM_DOMAIN` and run the backend deploy workflow, which unbinds the API's old domain, and right after it the frontend deploy workflow, so the web app calls the API on its Azure address meanwhile. Then follow the steps above for the new domain.
+- **No custom domain**: delete the `CUSTOM_DOMAIN` variable, or run `bootstrap.ps1` with `-CustomDomain ''` (pass that on every later run too, or the script sets the default again). Run the backend deploy workflow, which unbinds the API's domain and drops the web addresses from its CORS origins, and right after it the frontend deploy workflow, so the web app calls the API on its Azure address. Then remove the web app's domains:
+
+  ```powershell
+  az staticwebapp hostname delete --resource-group rg-portfolio-signals --name stapp-psig-web --hostname portfolio-signals.com --yes
+  az staticwebapp hostname delete --resource-group rg-portfolio-signals --name stapp-psig-web --hostname www.portfolio-signals.com --yes
+  ```
+
+  Delete the API's certificate in the Container Apps environment (**Certificates** > **Managed certificate**) if you like; it costs nothing. Delete the DNS records too, so they don't point at addresses that someone else could claim later.
+
 ## Parameters
 
-Set these in [main.bicepparam](main.bicepparam). The backend deploy workflow fills `apiImage`, `jwtAuthority`, `jwtAudience` and `corsAllowedOrigins` from the run and the environment's variables.
+Set these in [main.bicepparam](main.bicepparam). The backend deploy workflow fills `apiImage`, `jwtAuthority`, `jwtAudience`, `corsAllowedOrigins`, `customDomain` and `apiCustomDomain` from the run and the environment's variables.
 
 | Parameter | Default | Purpose |
 | --- | --- | --- |
@@ -133,13 +175,15 @@ Set these in [main.bicepparam](main.bicepparam). The backend deploy workflow fil
 | `staticWebAppLocation` | `location` | Region of the Static Web App's metadata; the content is served from Azure's edge network. Static Web Apps is offered only in `westus2`, `centralus`, `eastus2`, `westeurope` and `eastasia`. |
 | `apiImage` | `API_IMAGE` | Container image of the API |
 | `jwtAuthority`, `jwtAudience` | `JWT_AUTHORITY`, `JWT_AUDIENCE` | `Authentication:Jwt:Authority` and `:Audience` |
-| `corsAllowedOrigins` | `CORS_ALLOWED_ORIGINS` | Comma-separated `Cors:AllowedOrigins` besides the Static Web App's address |
+| `corsAllowedOrigins` | `CORS_ALLOWED_ORIGINS` | Comma-separated `Cors:AllowedOrigins` besides the web app's own addresses |
+| `customDomain` | `CUSTOM_DOMAIN` | Root domain of the web app. Adds `https://<domain>` and `https://www.<domain>` to the API's CORS origins. |
+| `apiCustomDomain` | `API_CUSTOM_DOMAIN` | Hostname bound to the API with a managed certificate. The workflow sets it to `api.<domain>` once the hostname's DNS records exist, and keeps it set once it is bound; deploying without it removes the binding. |
 | `syncSchedule` | `0 */15 * * * *` | `SyncScheduler:Schedule` of the timer function |
 | `functionsInstanceMemoryMB` | `2048` | Memory per Functions instance: 512, 2048 or 4096 |
 | `functionsMaximumInstanceCount` | `1` | Most instances per function, which keeps a runaway queue from running up the bill |
 | `logAnalyticsDailyQuotaGb` | `-1` (no cap) | Daily Log Analytics ingestion cap |
 
-Both apps get their settings as environment variables, in the form the backend's [configuration](../README.md#configuration) reads: `Cosmos__Endpoint`, `CredentialStore__KeyVaultUri`, `SyncQueue__ServiceUri`, `SyncQueue__QueueName`, `APPLICATIONINSIGHTS_CONNECTION_STRING`, and `AZURE_CLIENT_ID`, which tells `DefaultAzureCredential` which identity to use. The API also gets `Authentication__Jwt__*` and `Cors__AllowedOrigins__<n>`, where `Cors__AllowedOrigins__0` is the Static Web App's address. The Functions app also gets `SyncScheduler__Schedule` and the identity-based connections `AzureWebJobsStorage__*` and `SyncQueueStorage__*`.
+Both apps get their settings as environment variables, in the form the backend's [configuration](../README.md#configuration) reads: `Cosmos__Endpoint`, `CredentialStore__KeyVaultUri`, `SyncQueue__ServiceUri`, `SyncQueue__QueueName`, `APPLICATIONINSIGHTS_CONNECTION_STRING`, and `AZURE_CLIENT_ID`, which tells `DefaultAzureCredential` which identity to use. The API also gets `Authentication__Jwt__*` and `Cors__AllowedOrigins__<n>`, where `Cors__AllowedOrigins__0` is the Static Web App's address, followed by `https://<domain>`, `https://www.<domain>` and the origins in `CORS_ALLOWED_ORIGINS`. The Functions app also gets `SyncScheduler__Schedule` and the identity-based connections `AzureWebJobsStorage__*` and `SyncQueueStorage__*`.
 
 ## Access
 
@@ -165,6 +209,9 @@ To see what a deployment would change, sign in to Azure with access to the resou
 $env:API_IMAGE = 'ghcr.io/martin-david/portfolio-signals-api:latest'
 $env:JWT_AUTHORITY = 'https://<issuer>/'
 $env:JWT_AUDIENCE = '<audience>'
+$env:CUSTOM_DOMAIN = 'portfolio-signals.com'
+# Once the API's custom domain is bound; without it, what-if shows the binding being removed.
+$env:API_CUSTOM_DOMAIN = 'api.portfolio-signals.com'
 az deployment group what-if --resource-group rg-portfolio-signals --parameters backend/infra/main.bicepparam
 ```
 
@@ -177,7 +224,7 @@ az group delete --name rg-portfolio-signals --yes
 az keyvault purge --name kv-psig-<suffix>
 ```
 
-A deleted vault keeps its name for 7 days, and a re-created group gets the same names, so purge it before deploying again. Deleting the group also deletes `id-github-deploy`: run `bootstrap.ps1` again before the next deployment, because the new identity has a new client ID. A re-created Static Web App gets a new address, so update the redirect URI at the issuer too. The image stays in GitHub Packages until you delete the package.
+A deleted vault keeps its name for 7 days, and a re-created group gets the same names, so purge it before deploying again. Deleting the group also deletes `id-github-deploy`: run `bootstrap.ps1` again before the next deployment, because the new identity has a new client ID. Re-created apps get new Azure addresses, so update the redirect URI on the Static Web App's address at the issuer, and the DNS records from the next backend run's summary. If nothing is re-created, delete the custom domain's DNS records, so they don't point at addresses that someone else could claim. The image stays in GitHub Packages until you delete the package.
 
 ## Troubleshooting
 
@@ -191,10 +238,14 @@ A deleted vault keeps its name for 7 days, and a re-created group gets the same 
 - **The functions are not listed**: check the app's logs in Application Insights. The bindings read `SyncQueue__QueueName` and `SyncScheduler__Schedule`; a missing setting stops a function from loading.
 - **The API doesn't start**: the container's logs are in the Log Analytics workspace (`ContainerAppConsoleLogs_CL`). The usual cause is a missing or wrong `JWT_AUTHORITY` or `JWT_AUDIENCE`.
 - **"… has no stapp-psig-web or no ca-psig-api"** in the frontend deploy: the backend hasn't been deployed with the Static Web App yet. Run the backend deploy workflow, then re-run the frontend job.
-- **Sign-in fails with a redirect URI error** (in Microsoft Entra, `AADSTS50011`): register `https://<web-address>/auth/callback`, see [Deploying](#deploying).
-- **The web app says "Can't reach the server"** and the browser console shows a CORS error: the API allows the Static Web App's address from the first backend deployment that includes it. Run the backend deploy workflow. Other addresses, such as a custom domain, go in `CORS_ALLOWED_ORIGINS`.
+- **"api.<domain> isn't bound to the API yet"** in the backend deploy: its `api` CNAME or `asuid.api` TXT record is missing, wrong, or not visible yet; DNS changes can take as long as the old record's TTL to show. The rest of the deployment goes ahead without the API's domain. Fix the records from the run's summary and run the workflow again.
+- **The deployment fails while binding the API's domain or issuing its certificate**: the `api` CNAME must point straight at the API's hostname, not through a proxy, and CAA records must allow `digicert.com`; see [Custom domain](#custom-domain). A certificate for the same hostname added in the portal conflicts with the template's: remove the portal's binding and certificate, then re-run.
+- **A web domain is `Failed`** in the summary: the run's warning shows the command that removes it. Fix its DNS records, remove it, wait 15 minutes, and run the backend deploy workflow again, which adds it again.
+- **The root domain stays `Validating`**: compare the TXT record on `@` with the token in the summary, and check that the DNS host serves it (`nslookup -type=TXT portfolio-signals.com`). Changes to the root domain can take up to 72 hours to reach Azure.
+- **Sign-in fails with a redirect URI error** (in Microsoft Entra, `AADSTS50011`): register the redirect URIs from the frontend run's summary, see [Deploying](#deploying).
+- **The web app says "Can't reach the server"** and the browser console shows a CORS error: the API allows the Static Web App's address and both web addresses of the custom domain from the first backend deployment that includes them. Run the backend deploy workflow. Other addresses go in `CORS_ALLOWED_ORIGINS`.
 - **The API answers the web app with 401**: the access token isn't for the API. Add the API's scope to `OIDC_SCOPES` and run the frontend deploy workflow again; the scopes are compiled into the build.
 
 ## Not covered
 
-One environment only; no virtual network, private endpoints or custom domains; no pull request previews of the web app; no budget or alerts.
+One environment only; no virtual network or private endpoints; no pull request previews of the web app; no budget or alerts. The DNS records stay at the domain's DNS host, outside these templates.

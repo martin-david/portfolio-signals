@@ -14,3 +14,7 @@ param apiImage = readEnvironmentVariable('API_IMAGE', 'ghcr.io/martin-david/port
 param jwtAuthority = readEnvironmentVariable('JWT_AUTHORITY', '')
 param jwtAudience = readEnvironmentVariable('JWT_AUDIENCE', '')
 param corsAllowedOrigins = readEnvironmentVariable('CORS_ALLOWED_ORIGINS', '')
+param customDomain = readEnvironmentVariable('CUSTOM_DOMAIN', '')
+// The workflow sets API_CUSTOM_DOMAIN to api.<CUSTOM_DOMAIN> once that hostname's DNS records exist, or once it is
+// bound. Deploying without it removes the binding.
+param apiCustomDomain = readEnvironmentVariable('API_CUSTOM_DOMAIN', '')

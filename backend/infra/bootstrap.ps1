@@ -38,8 +38,15 @@ Scopes the web app requests, separated by spaces. Include the one that gets an a
 workflow needs it; you can also set the OIDC_SCOPES variable later.
 
 .PARAMETER CorsAllowedOrigins
-Comma-separated browser origins allowed to call the API besides the web app's Static Web App address, which is always
-allowed; for example a custom domain of the web app. You can set the CORS_ALLOWED_ORIGINS variable later.
+Comma-separated browser origins allowed to call the API besides the web app's own addresses (its Static Web App
+address and, with -CustomDomain, https://<domain> and https://www.<domain>), which are always allowed. You can set the
+CORS_ALLOWED_ORIGINS variable later.
+
+.PARAMETER CustomDomain
+Root domain the app is served on: the web app on it and on www.<domain>, the API on api.<domain>. The backend deploy
+workflow lists the DNS records to add at the domain's DNS host. Stored as the CUSTOM_DOMAIN variable. The default
+applies only while that variable doesn't exist, so a re-run without -CustomDomain keeps the current domain. Pass '' to
+delete the variable.
 
 .PARAMETER Repository
 GitHub repository, as owner/name.
@@ -73,6 +80,9 @@ param(
     [string] $OidcScopes = '',
 
     [string] $CorsAllowedOrigins = '',
+
+    [ValidatePattern('^$|^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,63}$', ErrorMessage = '"{0}" is not a domain name such as portfolio-signals.com.')]
+    [string] $CustomDomain = 'portfolio-signals.com',
 
     [string] $Repository = 'martin-david/portfolio-signals',
 
@@ -168,6 +178,19 @@ if ($OidcScopes) {
 if ($CorsAllowedOrigins) {
     gh variable set CORS_ALLOWED_ORIGINS --repo $Repository --env $environmentName --body $CorsAllowedOrigins
 }
+# The default applies only while the variable doesn't exist, so a re-run keeps a domain changed since.
+$domain = $CustomDomain.ToLowerInvariant()
+$currentDomain = (gh variable list --repo $Repository --env $environmentName --json name,value | ConvertFrom-Json |
+    Where-Object name -EQ 'CUSTOM_DOMAIN').value
+if ($currentDomain -and -not $PSBoundParameters.ContainsKey('CustomDomain')) {
+    $domain = $currentDomain
+}
+elseif ($domain) {
+    gh variable set CUSTOM_DOMAIN --repo $Repository --env $environmentName --body $domain
+}
+elseif ($currentDomain) {
+    gh variable delete CUSTOM_DOMAIN --repo $Repository --env $environmentName
+}
 
 # Read by the first job of each deploy workflow, which has no environment, so it is a repository variable.
 if ($DeployOnPush) {
@@ -180,7 +203,14 @@ Write-Host "  1. Deploy the backend: gh workflow run backend-deploy.yml --repo $
 Write-Host '  2. The first run pushes the API image to GitHub Packages as a private package, and the deploy job stops'
 Write-Host "     there. Make the package public (https://github.com/$Repository/pkgs/container/$($Repository.Split('/')[1])-api,"
 Write-Host '     Package settings > Change visibility), then re-run the failed job.'
-Write-Host "  3. Once the backend is deployed, deploy the web app: gh workflow run frontend-deploy.yml --repo $Repository --ref $deployBranch"
+$step = 3
+if ($domain) {
+    Write-Host "  $step. Add the DNS records listed in the backend deploy run's summary at the DNS host of $domain, then"
+    Write-Host "     deploy the backend again: that run serves the API on api.$domain and adds www.$domain to"
+    Write-Host '     the web app. See "Custom domain" in backend/infra/README.md.'
+    $step++
+}
+Write-Host "  $step. Once the backend is deployed, deploy the web app: gh workflow run frontend-deploy.yml --repo $Repository --ref $deployBranch"
 Write-Host '     It needs the OIDC_CLIENT_ID and OIDC_SCOPES variables (-OidcClientId, -OidcScopes).'
-Write-Host '  4. Register <web app address>/auth/callback as a redirect URI of the web app at the issuer. The frontend'
-Write-Host "     deploy run's summary shows the address."
+$step++
+Write-Host "  $step. Register the redirect URIs listed in the frontend deploy run's summary for the web app at the issuer."

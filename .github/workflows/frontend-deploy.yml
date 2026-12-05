@@ -115,6 +115,8 @@ jobs:
 
       - name: Find the apps
         id: apps
+        env:
+          CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN }}
         run: |
           web_host="$(az staticwebapp show --resource-group "$RESOURCE_GROUP" --name "$STATIC_WEB_APP" \
             --query defaultHostname --output tsv || true)"
@@ -125,16 +127,41 @@ jobs:
             echo "::error::$RESOURCE_GROUP has no $STATIC_WEB_APP or no $API_APP. The Backend deploy workflow creates both: run it, then re-run this job."
             exit 1
           fi
+          web_url="https://$web_host"
+          api_url="https://$api_host"
+          redirect_uris=("https://$web_host/auth/callback")
+          # The Backend deploy workflow adds the custom domain; its run's summary shows the DNS records and their state.
+          if [ -n "$CUSTOM_DOMAIN" ]; then
+            status="$(az staticwebapp hostname list --resource-group "$RESOURCE_GROUP" --name "$STATIC_WEB_APP" --output json |
+              jq -r --arg domain "$CUSTOM_DOMAIN" 'first(.[] | select(.name == $domain or .domainName == $domain) | .status) // empty' ||
+              true)"
+            if [ "$status" = Ready ]; then
+              web_url="https://$CUSTOM_DOMAIN"
+            else
+              echo "::notice::$CUSTOM_DOMAIN isn't ready on $STATIC_WEB_APP (${status:-not added}), so the summary shows $web_url."
+            fi
+            redirect_uris=("https://$CUSTOM_DOMAIN/auth/callback" "https://www.$CUSTOM_DOMAIN/auth/callback" "${redirect_uris[@]}")
+            if curl --fail --silent --show-error --output /dev/null --max-time 30 --retry 3 --retry-delay 5 --retry-all-errors \
+              "https://api.$CUSTOM_DOMAIN/health/live"; then
+              api_url="https://api.$CUSTOM_DOMAIN"
+            else
+              echo "::notice::https://api.$CUSTOM_DOMAIN doesn't answer, so the web app calls the API on $api_url."
+            fi
+          fi
           {
-            echo "webUrl=https://$web_host"
-            echo "apiUrl=https://$api_host"
+            echo "webUrl=$web_url"
+            echo "defaultUrl=https://$web_host"
+            echo "apiUrl=$api_url"
           } >> "$GITHUB_OUTPUT"
           {
             echo '### Web app'
             echo ''
-            echo "- Address: https://$web_host"
-            echo "- API: https://$api_host"
-            echo "- Redirect URI to register with the identity provider: \`https://$web_host/auth/callback\`"
+            echo "- Address: $web_url"
+            echo "- API: $api_url"
+            echo '- Redirect URIs to register with the identity provider, one for each address the web app is opened on:'
+            for uri in "${redirect_uris[@]}"; do
+              echo "  - \`$uri\`"
+            done
           } >> "$GITHUB_STEP_SUMMARY"
 
       # EXPO_PUBLIC_* values are compiled into the bundles. frontend/README.md describes them.
@@ -167,8 +194,10 @@ jobs:
           output_location: ''
           skip_app_build: true
 
+      # Checks the Azure hostname, which redirects to the custom domain if that is set as the default domain.
       - name: Smoke test the web app
         env:
+          DEFAULT_URL: ${{ steps.apps.outputs.defaultUrl }}
           WEB_URL: ${{ steps.apps.outputs.webUrl }}
         run: |
           # index.html loads the entry bundle, whose name changes whenever any bundle of the build changes.
@@ -180,7 +209,7 @@ jobs:
           # Deep links, with or without a dot, must get index.html too.
           for path in / /auth/callback /holdings/SHL.DE; do
             for attempt in $(seq 1 12); do
-              page="$(curl --fail --silent --show-error --max-time 30 "$WEB_URL$path" || true)"
+              page="$(curl --fail --silent --show-error --location --max-time 30 "$DEFAULT_URL$path" || true)"
               if grep -q -F "$entry" <<<"$page"; then
                 echo "$path serves this build."
                 continue 2
@@ -188,6 +217,14 @@ jobs:
               echo "Attempt ${attempt}: $path does not serve this build yet."
               sleep 10
             done
-            echo "::error::$WEB_URL$path does not serve this build."
+            echo "::error::$DEFAULT_URL$path does not serve this build."
             exit 1
           done
+          if [ "$WEB_URL" != "$DEFAULT_URL" ]; then
+            page="$(curl --fail --silent --show-error --location --max-time 30 --retry 3 --retry-delay 10 --retry-all-errors "$WEB_URL/" || true)"
+            if grep -q -F "$entry" <<<"$page"; then
+              echo "$WEB_URL serves this build."
+            else
+              echo "::warning::$WEB_URL does not serve this build, but $DEFAULT_URL does. Check the custom domain's DNS records."
+            fi
+          fi

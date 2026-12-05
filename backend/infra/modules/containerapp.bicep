@@ -39,6 +39,9 @@ param webOrigin string
 @description('Other browser origins allowed to call the API.')
 param corsOrigins string[]
 
+@description('Custom hostname of the API, such as api.example.com, or empty for none. Its CNAME and asuid TXT records must exist before the deployment, which then binds it with a free managed certificate.')
+param customDomainName string
+
 @description('Cosmos DB account endpoint.')
 param cosmosEndpoint string
 
@@ -98,7 +101,7 @@ resource queueDataContributor 'Microsoft.Authorization/roleAssignments@2022-04-0
 }
 
 // A workload-profiles environment with only the Consumption profile has no fixed charge.
-resource managedEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' = {
+resource managedEnvironment 'Microsoft.App/managedEnvironments@2025-07-01' = {
   name: environmentName
   location: location
   properties: {
@@ -118,7 +121,8 @@ resource managedEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' = {
   }
 }
 
-resource app 'Microsoft.App/containerApps@2024-03-01' = {
+// 2025-07-01 or later: the Auto binding type below needs it.
+resource app 'Microsoft.App/containerApps@2025-07-01' = {
   name: name
   location: location
   identity: {
@@ -138,6 +142,13 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
         targetPort: port
         transport: 'auto'
         allowInsecure: false
+        // Auto binds the hostname to the managed certificate below once that is issued, in the same deployment.
+        customDomains: empty(customDomainName) ? [] : [
+          {
+            name: customDomainName
+            bindingType: 'Auto'
+          }
+        ]
       }
       secrets: [
         {
@@ -249,5 +260,23 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
   ]
 }
 
-@description('HTTPS address of the API.')
+// Free. DigiCert issues it once the hostname's CNAME record points at the app, and it renews automatically.
+resource managedCertificate 'Microsoft.App/managedEnvironments/managedCertificates@2025-07-01' = if (!empty(customDomainName)) {
+  parent: managedEnvironment
+  name: 'mc-${take(replace(customDomainName, '.', '-'), 40)}'
+  location: location
+  properties: {
+    subjectName: customDomainName
+    domainControlValidation: 'CNAME'
+  }
+  // The hostname must be on the app first.
+  dependsOn: [
+    app
+  ]
+}
+
+@description('HTTPS address of the API on its Azure hostname, the target of the custom domain\'s CNAME record.')
 output url string = 'https://${app.properties.configuration.ingress.fqdn}'
+
+@description('Value of the asuid TXT record that proves ownership of the custom domain.')
+output domainVerificationId string = app.properties.customDomainVerificationId

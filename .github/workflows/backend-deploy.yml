@@ -94,7 +94,11 @@ jobs:
       JWT_AUTHORITY: ${{ vars.JWT_AUTHORITY }}
       JWT_AUDIENCE: ${{ vars.JWT_AUDIENCE }}
       CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS }}
+      CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN }}
       RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      # Names from backend/infra/main.bicep.
+      STATIC_WEB_APP: stapp-psig-web
+      API_APP: ca-psig-api
     steps:
       - uses: actions/checkout@v7
 
@@ -117,6 +121,11 @@ jobs:
           require "variable AZURE_RESOURCE_GROUP" "$RESOURCE_GROUP"
           require "variable JWT_AUTHORITY" "$JWT_AUTHORITY"
           require "variable JWT_AUDIENCE" "$JWT_AUDIENCE"
+          domain_pattern='^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,63}$'
+          if [ -n "$CUSTOM_DOMAIN" ] && [[ ! "$CUSTOM_DOMAIN" =~ $domain_pattern ]]; then
+            echo "::error::The variable CUSTOM_DOMAIN must be a root domain in lowercase, such as portfolio-signals.com, without https:// or a path."
+            failed=1
+          fi
           exit "$failed"
 
       # Container Apps pulls the image without credentials. GitHub Packages creates the package as private.
@@ -142,6 +151,43 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
+      # main.bicep binds api.<CUSTOM_DOMAIN> to the API, with a managed certificate, when API_CUSTOM_DOMAIN is set. The
+      # deployment fails while the hostname's DNS records are missing, so it is set only once they are in place. A
+      # bound hostname stays bound: deploying without it would remove it.
+      - name: Check the API's custom domain
+        if: env.CUSTOM_DOMAIN != ''
+        run: |
+          host="api.$CUSTOM_DOMAIN"
+          app_id="$(az resource list --resource-group "$RESOURCE_GROUP" --resource-type Microsoft.App/containerApps --output json |
+            jq -r --arg name "$API_APP" 'first(.[] | select(.name == $name) | .id) // empty')"
+          if [ -z "$app_id" ]; then
+            echo "::notice::$API_APP doesn't exist yet. Add the DNS records that this run's summary lists, then run the workflow again to put the API on $host."
+            exit 0
+          fi
+          app="$(az resource show --ids "$app_id" --output json)"
+          if jq -e --arg host "$host" '.properties.configuration.ingress.customDomains // [] | any(.name == $host)' <<<"$app" >/dev/null; then
+            echo "$host is bound to $API_APP."
+            echo "API_CUSTOM_DOMAIN=$host" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # The managed certificate needs a CNAME record that points straight at the app.
+          fqdn="$(jq -r '.properties.configuration.ingress.fqdn' <<<"$app")"
+          cname="$(dig +short CNAME "$host" | tail -n 1 || true)"
+          cname="${cname%.}"
+          if [ "${cname,,}" != "${fqdn,,}" ]; then
+            echo "::notice::$host isn't bound to the API yet: it needs a CNAME record to $fqdn, and has ${cname:-none}. This run's summary lists the DNS records."
+            exit 0
+          fi
+          analysis="$(az rest --method post --output json \
+            --url "${app_id}/listCustomHostNameAnalysis?api-version=2025-07-01&customHostname=${host}" || true)"
+          if ! jq -e '.customDomainVerificationTest == "Passed" and (.hasConflictOnManagedEnvironment | not)' <<<"${analysis:-null}" >/dev/null; then
+            reason="$(jq -r '.customDomainVerificationFailureInfo.message // .conflictingContainerAppResourceId // empty' <<<"${analysis:-null}" || true)"
+            echo "::notice::$host isn't bound to the API yet: Azure can't verify it (${reason:-no details}). It needs the asuid.api TXT record that this run's summary lists."
+            exit 0
+          fi
+          echo "The DNS records of $host are in place, so this deployment binds it."
+          echo "API_CUSTOM_DOMAIN=$host" >> "$GITHUB_ENV"
+
       # Informational: what-if can't evaluate everything before the first deployment.
       - name: Preview the infrastructure changes
         continue-on-error: true
@@ -162,6 +208,8 @@ jobs:
             --output json)"
           {
             echo "apiUrl=$(jq -r '.apiUrl.value' <<<"$outputs")"
+            echo "apiDomainVerificationId=$(jq -r '.apiDomainVerificationId.value' <<<"$outputs")"
+            echo "webUrl=$(jq -r '.webUrl.value' <<<"$outputs")"
             echo "functionAppName=$(jq -r '.functionAppName.value' <<<"$outputs")"
           } >> "$GITHUB_OUTPUT"
 
@@ -196,4 +244,125 @@ jobs:
       - name: Smoke test the API
         env:
           API_URL: ${{ steps.infra.outputs.apiUrl }}
-        run: curl --fail --silent --show-error --max-time 60 --retry 12 --retry-delay 10 --retry-all-errors "$API_URL/health/live"
+        run: |
+          curl --fail --silent --show-error --max-time 60 --retry 12 --retry-delay 10 --retry-all-errors "$API_URL/health/live"
+          echo ''
+          if [ -n "${API_CUSTOM_DOMAIN:-}" ] && ! curl --fail --silent --show-error --max-time 60 --retry 6 --retry-delay 10 \
+            --retry-all-errors "https://$API_CUSTOM_DOMAIN/health/live"; then
+            echo "::warning::https://$API_CUSTOM_DOMAIN/health/live fails, but $API_URL/health/live works. Check the api CNAME record and, in the Container Apps environment, the certificate."
+          fi
+
+      # Static Web Apps validates a domain in the background, which a Bicep deployment would wait for, possibly for
+      # hours, so the CLI adds the web app's domains. Runs even if the apps failed their checks, for the DNS records.
+      - name: Set up the custom domain
+        if: ${{ !cancelled() && steps.infra.outcome == 'success' && env.CUSTOM_DOMAIN != '' }}
+        env:
+          API_URL: ${{ steps.infra.outputs.apiUrl }}
+          API_VERIFICATION_ID: ${{ steps.infra.outputs.apiDomainVerificationId }}
+          WEB_URL: ${{ steps.infra.outputs.webUrl }}
+        run: |
+          web_host="${WEB_URL#https://}"
+          api_host="${API_URL#https://}"
+          www="www.$CUSTOM_DOMAIN"
+          api="api.$CUSTOM_DOMAIN"
+
+          list_domains() {
+            az staticwebapp hostname list --resource-group "$RESOURCE_GROUP" --name "$STATIC_WEB_APP" --output json
+          }
+          # domain_property <domains> <domain> <property>
+          domain_property() {
+            jq -r --arg domain "$2" --arg property "$3" \
+              'first(.[] | select(.name == $domain or .domainName == $domain) | .[$property]) // empty' <<<"$1"
+          }
+          add_domain() {
+            if az staticwebapp hostname set --resource-group "$RESOURCE_GROUP" --name "$STATIC_WEB_APP" \
+              --hostname "$@" --no-wait --output none; then
+              return 0
+            fi
+            echo "::warning::Adding $1 to $STATIC_WEB_APP failed; the error is in this step's log."
+            return 1
+          }
+
+          # Why a domain isn't added, for the summary.
+          apex_note='see the warnings'
+          www_note='needs its CNAME record'
+
+          # The root domain can't have a CNAME record, so it proves ownership with a TXT record.
+          domains="$(list_domains)"
+          if [ -z "$(domain_property "$domains" "$CUSTOM_DOMAIN" status)" ]; then
+            echo "Adding $CUSTOM_DOMAIN to $STATIC_WEB_APP"
+            if add_domain "$CUSTOM_DOMAIN" --validation-method dns-txt-token; then
+              apex_note='Azure is still adding it'
+              # Azure takes a few minutes to generate the token.
+              for attempt in $(seq 1 30); do
+                domains="$(list_domains)"
+                if [ -n "$(domain_property "$domains" "$CUSTOM_DOMAIN" validationToken)" ] ||
+                  [[ "$(domain_property "$domains" "$CUSTOM_DOMAIN" status)" =~ ^(Ready|Failed)$ ]]; then
+                  break
+                fi
+                echo "Attempt ${attempt}: waiting for the TXT token of $CUSTOM_DOMAIN."
+                sleep 10
+              done
+            fi
+          fi
+
+          # A subdomain proves ownership with its CNAME record, so it is added once that exists.
+          if [ -z "$(domain_property "$domains" "$www" status)" ]; then
+            cname="$(dig +short CNAME "$www" | tail -n 1 || true)"
+            cname="${cname%.}"
+            if [ "${cname,,}" = "${web_host,,}" ]; then
+              echo "Adding $www to $STATIC_WEB_APP"
+              if add_domain "$www"; then
+                www_note='Azure is still adding it'
+                domains="$(list_domains)"
+              else
+                www_note='see the warnings'
+              fi
+            fi
+          fi
+
+          for domain in "$CUSTOM_DOMAIN" "$www"; do
+            if [ "$(domain_property "$domains" "$domain" status)" = Failed ]; then
+              echo "::warning::Static Web Apps couldn't validate $domain. Fix its DNS records, remove it with 'az staticwebapp hostname delete --resource-group $RESOURCE_GROUP --name $STATIC_WEB_APP --hostname $domain --yes', wait 15 minutes and run this workflow again."
+            fi
+          done
+          # domain_status <domain> <why it isn't added>
+          domain_status() {
+            local status error
+            status="$(domain_property "$domains" "$1" status)"
+            error="$(domain_property "$domains" "$1" errorMessage)"
+            echo "${status:-Not added: $2}${error:+ ($error)}"
+          }
+          apex_status="$(domain_status "$CUSTOM_DOMAIN" "$apex_note")"
+          www_status="$(domain_status "$www" "$www_note")"
+          token="$(domain_property "$domains" "$CUSTOM_DOMAIN" validationToken)"
+          if [ -n "$token" ]; then
+            token="\`$token\`"
+          else
+            token='None now: Azure generates it a few minutes after adding the domain, and it is not needed once the domain is Ready'
+          fi
+          if [ -n "${API_CUSTOM_DOMAIN:-}" ]; then
+            api_status='Bound, with a managed certificate'
+          else
+            api_status='Not bound: needs its CNAME and TXT records'
+          fi
+
+          {
+            echo '### Custom domain'
+            echo ''
+            echo '| Address | Serves | Status |'
+            echo '| --- | --- | --- |'
+            echo "| https://$CUSTOM_DOMAIN | Web app | $apex_status |"
+            echo "| https://$www | Web app | $www_status |"
+            echo "| https://$api | API | $api_status |"
+            echo ''
+            echo "DNS records for $CUSTOM_DOMAIN. Add the missing ones at its DNS host, then run this workflow again; see backend/infra/README.md."
+            echo ''
+            echo '| Type | Name | Value |'
+            echo '| --- | --- | --- |'
+            echo "| TXT | \`@\` | $token |"
+            echo "| ALIAS, ANAME or flattened CNAME | \`@\` | \`$web_host\` |"
+            echo "| CNAME | \`www\` | \`$web_host\` |"
+            echo "| CNAME | \`api\` | \`$api_host\` |"
+            echo "| TXT | \`asuid.api\` | \`$API_VERIFICATION_ID\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
