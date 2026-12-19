@@ -77,13 +77,14 @@ It:
 | --- | --- | --- |
 | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | Secrets | The deployment identity, tenant and subscription. These are identifiers, not passwords. |
 | `AZURE_RESOURCE_GROUP` | Variable | `rg-portfolio-signals` |
+| `STATIC_WEB_APP_LOCATION` | Variable | `-StaticWebAppLocation`, by default `westeurope`: the Static Web App's region. Static Web Apps is offered only in `westus2`, `centralus`, `eastus2`, `westeurope` and `eastasia`, so it doesn't follow `-Location`. Deployments use `westeurope` while the variable doesn't exist. Choose it before the first deployment: the app can't move once it exists. |
 | `JWT_AUTHORITY`, `JWT_AUDIENCE` | Variables | `-JwtAuthority`, `-JwtAudience`. The web app signs in at `JWT_AUTHORITY` too. |
 | `OIDC_CLIENT_ID`, `OIDC_SCOPES` | Variables | `-OidcClientId`, `-OidcScopes`: the web app's client ID and the scopes it requests, separated by spaces. Only the frontend deploy workflow uses them. |
 | `CORS_ALLOWED_ORIGINS` | Variable | `-CorsAllowedOrigins`: comma-separated browser origins allowed to call the API besides the web app's own addresses (the Static Web App's, `https://<domain>` and `https://www.<domain>`), which are always allowed. |
 | `CUSTOM_DOMAIN` | Variable | `-CustomDomain`, by default `portfolio-signals.com`: the web app is served on it and on `www.<domain>`, the API on `api.<domain>`. The default applies only while the variable doesn't exist, so a re-run without `-CustomDomain` keeps it as it is; `-CustomDomain ''` deletes it. |
 | `DEPLOY_ON_PUSH` | Repository variable | `true` with `-DeployOnPush`; see [Deploying](#deploying). |
 
-Run the script again at any time; it updates what exists and leaves the environment's protection rules alone, so required reviewers you add in the environment's settings stay. Use `-CustomDomain`, `-ResourceGroup`, `-Location` and `-Repository` to change the defaults. To change a setting later, edit the variable in the repository's **Settings > Environments > production** and run the deploy workflow that uses it.
+Run the script again at any time; it updates what exists and leaves the environment's protection rules alone, so required reviewers you add in the environment's settings stay. Use `-CustomDomain`, `-ResourceGroup`, `-Location`, `-StaticWebAppLocation` and `-Repository` to change the defaults. `-Location` is the region of the resource group and of every resource in it except the Static Web App, for example `germanywestcentral` if West Europe refuses some of them. Neither the group nor the Static Web App can move once it exists, so pass the same `-Location` and `-StaticWebAppLocation` on later runs. To change a setting later, edit the variable in the repository's **Settings > Environments > production** and run the deploy workflow that uses it.
 
 The federated credential has to match the subject of GitHub's token exactly. This repository uses immutable OIDC subjects (`repo:martin-david@<owner-id>/portfolio-signals@<repo-id>:environment:production`), which survive renaming the repository or its owner. The script reads the format from GitHub's API, so re-run it if that setting changes.
 
@@ -165,14 +166,14 @@ To make `https://portfolio-signals.com` the only address, set it as the Static W
 
 ## Parameters
 
-Set these in [main.bicepparam](main.bicepparam). The backend deploy workflow fills `apiImage`, `jwtAuthority`, `jwtAudience`, `corsAllowedOrigins`, `customDomain` and `apiCustomDomain` from the run and the environment's variables.
+Set these in [main.bicepparam](main.bicepparam). The backend deploy workflow fills `staticWebAppLocation`, `apiImage`, `jwtAuthority`, `jwtAudience`, `corsAllowedOrigins`, `customDomain` and `apiCustomDomain` from the run and the environment's variables.
 
 | Parameter | Default | Purpose |
 | --- | --- | --- |
-| `location` | The resource group's region | Region of every resource except, optionally, Cosmos DB and the Static Web App |
+| `location` | The resource group's region | Region of every resource except the Static Web App and, optionally, Cosmos DB |
 | `cosmosLocation` | `location` | Region of the Cosmos DB account, for when the main region has no capacity |
 | `cosmosFreeTier` | `true` | Free-tier account with 1000 RU/s shared by the database, or `false` for serverless |
-| `staticWebAppLocation` | `location` | Region of the Static Web App's metadata; the content is served from Azure's edge network. Static Web Apps is offered only in `westus2`, `centralus`, `eastus2`, `westeurope` and `eastasia`. |
+| `staticWebAppLocation` | `STATIC_WEB_APP_LOCATION`, or `westeurope` if it is empty or not set | Region of the Static Web App's metadata; the content is served from Azure's edge network. Static Web Apps is offered only in `westus2`, `centralus`, `eastus2`, `westeurope` and `eastasia`. |
 | `apiImage` | `API_IMAGE` | Container image of the API |
 | `jwtAuthority`, `jwtAudience` | `JWT_AUTHORITY`, `JWT_AUDIENCE` | `Authentication:Jwt:Authority` and `:Audience` |
 | `corsAllowedOrigins` | `CORS_ALLOWED_ORIGINS` | Comma-separated `Cors:AllowedOrigins` besides the web app's own addresses |
@@ -233,6 +234,7 @@ A deleted vault keeps its name for 7 days, and a re-created group gets the same 
 - **"No matching federated identity record found"** (`AADSTS70021` or `AADSTS700213`) when signing in to Azure: the token's subject doesn't match the federated credential. The job must run in the `production` environment of this repository. Re-run `bootstrap.ps1` if the repository's OIDC subject settings changed.
 - **"Branch … is not allowed to deploy to production"**: start the workflow on `develop`.
 - **Cosmos DB "high demand" or free tier already used**: set `cosmosLocation` or `cosmosFreeTier = false` before the account exists. If a failed attempt left an account behind, delete it first.
+- **"The provided location '…' is not available for resource type 'Microsoft.Web/staticSites'"**: set the environment's `STATIC_WEB_APP_LOCATION` variable to one of the regions the error lists, or delete it for `westeurope`, and run the workflow again.
 - **The vault name is already in use**: a deleted vault with the same name is still soft-deleted. Purge it, see [Removing everything](#removing-everything).
 - **403 from Storage, Key Vault or Cosmos DB right after the first deployment**: role assignments are still propagating. Wait a few minutes and re-run.
 - **The functions are not listed**: check the app's logs in Application Insights. The bindings read `SyncQueue__QueueName` and `SyncScheduler__Schedule`; a missing setting stops a function from loading.

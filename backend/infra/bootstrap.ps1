@@ -55,7 +55,13 @@ GitHub repository, as owner/name.
 Resource group to create. Everything is deployed into it.
 
 .PARAMETER Location
-Azure region of the resource group, and so of every resource.
+Azure region of the resource group, and so of every resource except the Static Web App (-StaticWebAppLocation).
+
+.PARAMETER StaticWebAppLocation
+Azure region of the Static Web App, which serves the web app. Static Web Apps is offered only in westus2, centralus,
+eastus2, westeurope and eastasia, so it doesn't follow -Location. Only the app's metadata is kept there; the content is
+served from Azure's global edge network. Stored as the STATIC_WEB_APP_LOCATION variable. Choose it before the first
+deployment: the app can't move once it exists.
 
 .PARAMETER DeployOnPush
 Also deploy on every push to develop that changes the backend or the frontend. Without it the deploy workflows run
@@ -89,6 +95,9 @@ param(
     [string] $ResourceGroup = 'rg-portfolio-signals',
 
     [string] $Location = 'westeurope',
+
+    [ValidateSet('westus2', 'centralus', 'eastus2', 'westeurope', 'eastasia', ErrorMessage = 'Static Web Apps is not offered in "{0}". Use one of {1}.')]
+    [string] $StaticWebAppLocation = 'westeurope',
 
     [switch] $DeployOnPush
 )
@@ -167,6 +176,7 @@ gh secret set AZURE_SUBSCRIPTION_ID --repo $Repository --env $environmentName --
 
 Write-Host 'Storing the deployment settings as environment variables'
 gh variable set AZURE_RESOURCE_GROUP --repo $Repository --env $environmentName --body $ResourceGroup
+gh variable set STATIC_WEB_APP_LOCATION --repo $Repository --env $environmentName --body $StaticWebAppLocation
 gh variable set JWT_AUTHORITY --repo $Repository --env $environmentName --body $JwtAuthority
 gh variable set JWT_AUDIENCE --repo $Repository --env $environmentName --body $JwtAudience
 if ($OidcClientId) {
