@@ -211,6 +211,7 @@ $env:API_IMAGE = 'ghcr.io/martin-david/portfolio-signals-api:latest'
 $env:JWT_AUTHORITY = 'https://<issuer>/'
 $env:JWT_AUDIENCE = '<audience>'
 $env:CUSTOM_DOMAIN = 'portfolio-signals.com'
+$env:STATIC_WEB_APP_LOCATION = 'westeurope'
 # Once the API's custom domain is bound; without it, what-if shows the binding being removed.
 $env:API_CUSTOM_DOMAIN = 'api.portfolio-signals.com'
 az deployment group what-if --resource-group rg-portfolio-signals --parameters backend/infra/main.bicepparam
@@ -235,6 +236,7 @@ A deleted vault keeps its name for 7 days, and a re-created group gets the same 
 - **"Branch … is not allowed to deploy to production"**: start the workflow on `develop`.
 - **Cosmos DB "high demand" or free tier already used**: set `cosmosLocation` or `cosmosFreeTier = false` before the account exists. If a failed attempt left an account behind, delete it first.
 - **"The provided location '…' is not available for resource type 'Microsoft.Web/staticSites'"**: set the environment's `STATIC_WEB_APP_LOCATION` variable to one of the regions the error lists, or delete it for `westeurope`, and run the workflow again.
+- **"The resource 'stapp-psig-web' already exists in location '…'"**: the Static Web App can't move to another region. Set `STATIC_WEB_APP_LOCATION` to the region the error names, pass the same `-StaticWebAppLocation` to later `bootstrap.ps1` runs, and run the workflow again.
 - **The vault name is already in use**: a deleted vault with the same name is still soft-deleted. Purge it, see [Removing everything](#removing-everything).
 - **403 from Storage, Key Vault or Cosmos DB right after the first deployment**: role assignments are still propagating. Wait a few minutes and re-run.
 - **The functions are not listed**: check the app's logs in Application Insights. The bindings read `SyncQueue__QueueName` and `SyncScheduler__Schedule`; a missing setting stops a function from loading.
