@@ -95,6 +95,7 @@ jobs:
       JWT_AUDIENCE: ${{ vars.JWT_AUDIENCE }}
       CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS }}
       CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN }}
+      STATIC_WEB_APP_LOCATION: ${{ vars.STATIC_WEB_APP_LOCATION }}
       RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
       # Names from backend/infra/main.bicep.
       STATIC_WEB_APP: stapp-psig-web
